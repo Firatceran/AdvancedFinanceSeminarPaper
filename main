@@ -1,0 +1,205 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+df = pd.read_csv("cds.csv", low_memory=False)
+
+df["Date"] = pd.to_datetime(df["Date"])
+df["PX5"] = pd.to_numeric(df["PX5"], errors="coerce")
+
+companies = [
+    "3M Co",
+    "General Motors Co",
+    "Goldman Sachs Group Inc The",
+    "The Boeing Co"
+]
+
+df = df[df["Company"].isin(companies)].copy()
+
+# Remove invalid observations
+df = df.dropna(subset=["Date", "PX5"])
+df = df[df["PX5"] > 0]
+
+# Check the companies
+for company in companies:
+    count = (df["Company"] == company).sum()
+    print(f"{company}: {count} observations")
+
+
+# 2. DEFINE OBSERVATION PERIODS
+
+
+before = df[
+    (df["Date"] >= "2019-10-01") &
+    (df["Date"] <= "2019-12-31")
+]
+
+crisis = df[
+    (df["Date"] >= "2020-03-01") &
+    (df["Date"] <= "2020-04-30")
+]
+
+before_spreads = before.groupby("Company")["PX5"].mean()
+crisis_spreads = crisis.groupby("Company")["PX5"].mean()
+
+# 3. CDS SPREAD COMPARISON
+
+results = pd.DataFrame({
+    "Before (bp)": before_spreads,
+    "Crisis (bp)": crisis_spreads
+})
+
+results = results.reindex(companies)
+
+results["Change (bp)"] = (
+    results["Crisis (bp)"] - results["Before (bp)"]
+)
+
+results["Change (%)"] = (
+    results["Change (bp)"] /
+    results["Before (bp)"] * 100
+)
+
+# ---------------------------------------------------
+# 4. IMPLIED DEFAULT PROBABILITIES
+# ---------------------------------------------------
+
+R = 0.40
+T = 5
+
+def implied_pd(spread_bp, recovery=R, maturity=T):
+    # Convert basis points into decimal spread
+    s = spread_bp / 10000
+
+    # Constant-intensity approximation
+    intensity = s / (1 - recovery)
+
+    # Risk-neutral cumulative default probability
+    return (1 - np.exp(-intensity * maturity)) * 100
+
+results["PD Before (%)"] = implied_pd(
+    results["Before (bp)"]
+)
+
+results["PD Crisis (%)"] = implied_pd(
+    results["Crisis (bp)"]
+)
+
+# 5. HEDGING COST
+
+N = 10_000_000  # Hypothetical exposure: $10 million
+
+results["Hedge Cost Before ($/yr)"] = (
+    results["Before (bp)"] / 10000 * N
+)
+
+results["Hedge Cost Crisis ($/yr)"] = (
+    results["Crisis (bp)"] / 10000 * N
+)
+
+print("\nEMPIRICAL RESULTS")
+print("-" * 100)
+
+print(results.round(3).to_string())
+
+results.to_csv("empirical_results.csv")
+
+
+# 6. OBSERVED CDS SPREADS
+
+
+plt.figure(figsize=(11, 6))
+
+for company in companies:
+    subset = df[df["Company"] == company]
+    subset = subset.sort_values("Date")
+
+    plt.plot(
+        subset["Date"],
+        subset["PX5"],
+        label=company,
+        linewidth=1.2
+    )
+
+plt.axvspan(
+    pd.Timestamp("2020-03-01"),
+    pd.Timestamp("2020-04-30"),
+    color="grey",
+    alpha=0.15,
+    label="Crisis observation period"
+)
+
+plt.xlim(
+    pd.Timestamp("2019-01-01"),
+    pd.Timestamp("2020-12-31")
+)
+
+plt.title("Five-Year Corporate CDS Spreads, 2019–2020")
+plt.xlabel("Date")
+plt.ylabel("CDS Spread (basis points)")
+plt.legend()
+plt.grid(alpha=0.3)
+plt.tight_layout()
+
+plt.savefig("cds_crisis_comparison.png", dpi=300)
+plt.show()
+
+
+# 7. IMPLIED DEFAULT PROBABILITIES
+
+
+ax = results[
+    ["PD Before (%)", "PD Crisis (%)"]
+].plot(
+    kind="bar",
+    figsize=(10, 5)
+)
+
+ax.set_title(
+    "Five-Year CDS-Implied Default Probabilities"
+)
+ax.set_ylabel("Risk-neutral default probability (%)")
+ax.set_xlabel("Company")
+ax.tick_params(axis="x", rotation=20)
+ax.grid(axis="y", alpha=0.3)
+
+plt.tight_layout()
+plt.savefig("implied_default_probabilities.png", dpi=300)
+plt.show()
+
+# 8. RECOVERY-RATE SENSITIVITY ANALYSIS
+
+recovery_rates = [0.20, 0.40, 0.60]
+T = 5
+
+sensitivity = pd.DataFrame(index=companies)
+
+for R in recovery_rates:
+    s = results["Crisis (bp)"] / 10000
+    implied_lambda = s / (1 - R)
+
+    sensitivity[f"R = {int(R * 100)}%"] = (
+        1 - np.exp(-implied_lambda * T)
+    ) * 100
+
+print("\nRECOVERY-RATE SENSITIVITY")
+print(sensitivity.round(2).to_string())
+
+# Plot the results
+ax = sensitivity.plot(
+    kind="bar",
+    figsize=(10, 5)
+)
+
+ax.set_title(
+    "Recovery-Rate Sensitivity of Implied Default Risk"
+)
+ax.set_ylabel("Five-year implied default probability (%)")
+ax.set_xlabel("Company")
+ax.tick_params(axis="x", rotation=20)
+ax.grid(axis="y", alpha=0.3)
+
+plt.tight_layout()
+plt.savefig("recovery_sensitivity.png", dpi=300)
+plt.show()
